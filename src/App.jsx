@@ -3,7 +3,6 @@ import {
   Activity, 
   BookOpen, 
   MessageSquare, 
-  CheckCircle, 
   Trash2, 
   Upload, 
   Settings, 
@@ -19,7 +18,6 @@ import {
   Info,
   Calendar,
   Sparkles,
-  ChevronRight,
   X
 } from 'lucide-react';
 import * as api from './api';
@@ -63,27 +61,32 @@ function App() {
   const [evalResults, setEvalResults] = useState(null);
   const [evalLoading, setEvalLoading] = useState(false);
 
-  // Check server health & load initial data
+  // Check server health & load initial data.
+  // FIX: previously ran fetchHealth -> fetchStats -> fetchDocuments sequentially,
+  // tripling round-trip latency. Now runs all three concurrently via Promise.all,
+  // and distinguishes a timeout/cold-start (AbortError) from a genuine connection
+  // failure so users on a sleeping HF Space get an accurate message.
   const checkHealthAndLoadData = async (silent = false) => {
     if (!silent) setLoading(true);
     setError(null);
     try {
-      const healthRes = await api.fetchHealth();
-      if (healthRes && healthRes.status === 'healthy') {
-        setServerStatus('online');
-      } else {
-        setServerStatus('offline');
-      }
-      
-      const statsRes = await api.fetchStats();
-      setStats(statsRes);
+      const [healthRes, statsRes, docsRes] = await Promise.all([
+        api.fetchHealth(),
+        api.fetchStats(),
+        api.fetchDocuments(),
+      ]);
 
-      const docsRes = await api.fetchDocuments();
+      setServerStatus(healthRes && healthRes.status === 'healthy' ? 'online' : 'offline');
+      setStats(statsRes);
       setDocuments(docsRes.documents || []);
     } catch (err) {
       console.error(err);
       setServerStatus('offline');
-      setError('Unable to connect to the FastAPI server. Make sure it is running on http://localhost:8000.');
+      if (err.name === 'AbortError') {
+        setError('The server is waking up from sleep (this can take up to a minute on the free tier). Please wait a moment and refresh.');
+      } else {
+        setError('Unable to connect to the FastAPI server. Make sure it is running.');
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -93,25 +96,41 @@ function App() {
     checkHealthAndLoadData();
   }, []);
 
-  // Poll documents status if any is in 'processing' status
+  // Poll documents status if any is in 'processing' status.
+  // FIX: uses exponential backoff (3s -> up to 10s cap) instead of a fixed
+  // 3s interval, so long-running processing doesn't hammer the backend
+  // indefinitely — matters more given the backend is CPU-constrained.
   useEffect(() => {
     const hasProcessing = documents.some(doc => doc.status === 'processing');
     if (!hasProcessing) return;
 
-    const interval = setInterval(async () => {
+    let cancelled = false;
+    let delay = 3000;
+    let timer;
+
+    const poll = async () => {
+      if (cancelled) return;
       try {
         const docsRes = await api.fetchDocuments();
         setDocuments(docsRes.documents || []);
-        
-        // Update stats too
+
         const statsRes = await api.fetchStats();
         setStats(statsRes);
       } catch (err) {
         console.error('Polling documents failed:', err);
       }
-    }, 3000);
+      delay = Math.min(delay * 1.3, 10000);
+      if (!cancelled) {
+        timer = setTimeout(poll, delay);
+      }
+    };
 
-    return () => clearInterval(interval);
+    timer = setTimeout(poll, delay);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [documents]);
 
   // Scroll to bottom on new chat message
@@ -156,7 +175,7 @@ function App() {
     setUploadProgress(40);
     setError(null);
     try {
-      const res = await api.uploadDocument(uploadFile);
+      await api.uploadDocument(uploadFile);
       setUploadProgress(100);
       setUploadStatus('processing');
       
@@ -177,6 +196,10 @@ function App() {
   };
 
   // Delete Document
+  // FIX: activeSource stores document id under `document_metadata.document_id`
+  // (see how source pills / Source Inspector read `src.document_metadata?.filename`
+  // elsewhere), not `activeSource.metadata.document_id`. The old code would throw
+  // a TypeError whenever activeSource.metadata was undefined.
   const handleDeleteDocument = async (id) => {
     if (!confirm('Are you sure you want to delete this document? This will remove all its indexed chunks from ChromaDB.')) return;
     setLoading(true);
@@ -187,7 +210,7 @@ function App() {
       // Update local states
       setDocuments(prev => prev.filter(d => d.document_id !== id));
       setSelectedDocsForQuery(prev => prev.filter(dId => dId !== id));
-      if (activeSource && activeSource.metadata.document_id === id) {
+      if (activeSource && activeSource.document_metadata?.document_id === id) {
         setActiveSource(null);
       }
       
@@ -825,7 +848,7 @@ function App() {
                       )}
                     </div>
 
-                    {/* ── NEW: Intent badge ── */}
+                    {/* Intent badge */}
                     {msg.intent && msg.sender === 'assistant' && !msg.isLoading && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.35rem', flexWrap: 'wrap' }}>
                         <span style={{

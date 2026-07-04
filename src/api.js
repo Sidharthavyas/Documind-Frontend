@@ -1,19 +1,32 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
+// Wraps fetch with an abort-based timeout so cold-started backends
+// (e.g. HF Spaces waking from sleep) fail fast with a clear error
+// instead of hanging until the browser's own default timeout.
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(id);
+  }
+}
+
 export async function fetchHealth() {
-  const res = await fetch(`${API_BASE_URL}/health`);
+  const res = await fetchWithTimeout(`${API_BASE_URL}/health`, {}, 15000);
   if (!res.ok) throw new Error('Failed to fetch health status');
   return res.json();
 }
 
 export async function fetchStats() {
-  const res = await fetch(`${API_BASE_URL}/stats`);
+  const res = await fetchWithTimeout(`${API_BASE_URL}/stats`, {}, 15000);
   if (!res.ok) throw new Error('Failed to fetch system statistics');
   return res.json();
 }
 
 export async function fetchDocuments() {
-  const res = await fetch(`${API_BASE_URL}/documents`);
+  const res = await fetchWithTimeout(`${API_BASE_URL}/documents`, {}, 15000);
   if (!res.ok) throw new Error('Failed to fetch documents list');
   return res.json();
 }

@@ -81,14 +81,17 @@ export async function queryRAG({ question, documentIds = null, documentTypes = n
 }
 
 export async function evaluateQuery({ question, answer, contextChunks, groundTruth = null }) {
-  const params = new URLSearchParams();
-  params.append('question', question);
-  params.append('answer', answer);
-  contextChunks.forEach(chunk => params.append('context_chunks', chunk));
-  if (groundTruth) params.append('ground_truth', groundTruth);
+  const body = {
+    question,
+    answer,
+    context_chunks: contextChunks,
+  };
+  if (groundTruth) body.ground_truth = groundTruth;
 
-  const res = await fetch(`${API_BASE_URL}/evaluate?${params.toString()}`, {
+  const res = await fetch(`${API_BASE_URL}/evaluate`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   });
 
   if (!res.ok) {
